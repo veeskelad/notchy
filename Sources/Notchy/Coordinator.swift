@@ -67,7 +67,7 @@ final class Coordinator {
         system.alertsEnabled = config.systemAlerts
         self.notch = config.notch ? NotchController(system: system) : nil
         self.limits = LimitsStore(codexPath: config.codexPath, claudePath: config.claudePath,
-                                  accounts: config.claudeAccounts)
+                                  accounts: config.claudeAccounts, claudeName: config.claudeName)
         self.limits.codexEnabled = config.codexLimits
         self.indicators = IndicatorsState(quietHours: config.quietHours)
         notifications.notchEnabled = config.notch

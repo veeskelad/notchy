@@ -39,11 +39,14 @@ struct ProviderLimits: Equatable {
 struct ClaudeAccount: Equatable {
     let name: String
     let configDir: String
+    /// This account, not the CLI's own, fills the rim around the notch.
+    var rim = false
 }
 
 struct AccountLimits: Equatable {
     let name: String
     var limits = ProviderLimits()
+    var rim = false
 
     /// The window closest to its limit: what one row in the panel shows.
     var fullest: LimitWindow? { limits.windows.max { $0.used < $1.used } }
@@ -54,6 +57,15 @@ struct LimitsSnapshot: Equatable {
     var codex = ProviderLimits()
     /// The other Claude accounts, in config order; an account with no data yet is still listed.
     var accounts: [AccountLimits] = []
+    /// The CLI's own account in the panel once there are others (config.json `claude_name`).
+    var claudeName = ""
+    /// What the rim shows for Claude: the shortest window of the account marked `rim`, else of the CLI's own.
+    var rimWindow: LimitWindow? {
+        if let account = accounts.first(where: { $0.rim }) { return account.limits.windows.first }
+        return claude.windows.first
+    }
+    /// With an account marked `rim` and Codex off, the CLI's own account takes the rim's other half.
+    var rimSplit: Bool { accounts.contains { $0.rim } }
     var hasData: Bool { !claude.isEmpty || !codex.isEmpty || accounts.contains { !$0.limits.isEmpty } }
 }
 
@@ -77,7 +89,8 @@ final class LimitsStore {
         }
     }
 
-    init(codexPath: String, claudePath: String, accounts: [ClaudeAccount] = []) {
+    init(codexPath: String, claudePath: String, accounts: [ClaudeAccount] = [], claudeName: String = "") {
+        snapshot.claudeName = claudeName
         var probes: [String: AccountProbe] = [:]
         probes["codex"] = AccountProbe.codex(path: codexPath)
         probes["claude"] = AccountProbe.claude(path: claudePath)
@@ -128,7 +141,7 @@ final class LimitsStore {
         next.accounts = accounts.map { account in
             var limits = live[LimitsStore.key(account)] ?? ProviderLimits()
             limits.windows = LimitsStore.expire(limits.windows)
-            return AccountLimits(name: account.name, limits: limits)
+            return AccountLimits(name: account.name, limits: limits, rim: account.rim)
         }
         next.codex.windows = LimitsStore.expire(next.codex.windows)
         if next != snapshot {

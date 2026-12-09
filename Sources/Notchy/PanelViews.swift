@@ -271,10 +271,13 @@ struct ClaudeColumn: View {
 
     var body: some View {
         let codex = model.codexEnabled ? model.limits.codex.windows.first : nil
-        let accounts = Array(model.limits.accounts.prefix(2))
-        // Three rows fit above the timer: the main account gives up its second window first.
-        let room = max(1, 3 - accounts.count - (codex == nil ? 0 : 1))
-        let claude = Array(model.limits.claude.windows.prefix(min(2, room)))
+        // Three rows fit above the timer: with other accounts the CLI's own takes one, Codex another.
+        let accounts = Array(model.limits.accounts.prefix(codex == nil ? 2 : 1))
+        let room = codex == nil ? 2 : 1
+        // With other accounts every account is one named row, the CLI's own first.
+        let claude = accounts.isEmpty ? Array(model.limits.claude.windows.prefix(min(2, room))) : []
+        let main = AccountLimits(name: model.limits.claudeName.isEmpty ? L.t("First", "Первый") : model.limits.claudeName,
+                                 limits: model.limits.claude)
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 6) {
                 ColumnHeader(title: "Claude", trailing: LimitFormat.updated(model.limits.claude.updated))
@@ -288,6 +291,7 @@ struct ClaudeColumn: View {
                 MeterRow(label: w.label, fraction: w.used / 100, color: w.used >= 70 ? usageColor(w.used) : .white,
                          value: LimitFormat.percent(w.used), trailing: LimitFormat.resetShort(w.resetsAt))
             }
+            if !accounts.isEmpty { AccountRow(account: main) }
             ForEach(accounts, id: \.name) { account in
                 AccountRow(account: account)
             }
