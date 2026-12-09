@@ -106,6 +106,7 @@ Claude Code ── plugin "notchy" (hooks) ──► notchy-hook.py
 - **Only when you can't see it.** Nothing pops up for the session you're looking at.
 - **No waiting.** `PermissionRequest` is the only hook that waits, and Claude Code shows its own dialog at the same time: answer wherever is closer. All other hooks are async. Headless runs (`claude -p`, Agent SDK) are ignored.
 - **Usage.** Claude limits come from the `claude` CLI itself (the `get_usage` control request: no model call, no saved session, your hooks and MCP servers stay off). Codex limits come from `codex app-server`. Codex can be switched off; then the hairline is all Claude.
+- **More Claude accounts.** The CLI's own sign-in drives the hairline. Another subscription gets a row of its own under it (its fullest window; hover for all): sign it in once under a separate config directory, `CLAUDE_CONFIG_DIR=~/.claude-account-2 claude auth login`, and list it in `claude_accounts`. Notchy asks every account whenever a session is active, since it can't tell which one that session uses.
 - **Notes for Claude.** The plugin's `notchy-notes` skill lets a session read the note and add tasks; they're marked with Claude's asterisk.
 
 <details>
@@ -185,6 +186,7 @@ Most switches are in Settings (the gear in the panel). The rest lives in `~/.con
 | `language` | `"auto"`, `"en"` or `"ru"` |
 | `quiet_hours` | `"23:00-07:00"` hides the Claude indicators in that range |
 | `claude_path` / `codex_path` | CLIs for the limits; empty looks in Homebrew, `/usr/local/bin`, `~/.local/bin` |
+| `claude_accounts` | More Claude accounts for the limits: `[{"name": "Work", "config_dir": "~/.claude-account-2"}]`, each signed in there with `claude auth login`; up to two rows are shown |
 
 Keys not in Settings take effect after a restart: `osascript -e 'quit app "Notchy"'`, then open it again. Waiting questions come back by themselves.
 
