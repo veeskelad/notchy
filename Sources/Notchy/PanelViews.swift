@@ -264,20 +264,26 @@ struct MeterRow: View {
     }
 }
 
-/// Claude's usage, Codex's under it when it is on. Sessions are not listed: the notch speaks
-/// up for the ones that need an answer.
+/// Claude's usage, the other Claude accounts one row each, Codex's under them when it is on.
+/// Sessions are not listed: the notch speaks up for the ones that need an answer.
 struct ClaudeColumn: View {
     @ObservedObject var model: NotchModel
 
     var body: some View {
-        let claude = Array(model.limits.claude.windows.prefix(2))
         let codex = model.codexEnabled ? model.limits.codex.windows.first : nil
+        // Three rows fit above the timer: with other accounts the CLI's own takes one, Codex another.
+        let accounts = Array(model.limits.accounts.prefix(codex == nil ? 2 : 1))
+        let room = codex == nil ? 2 : 1
+        // With other accounts every account is one named row, the CLI's own first.
+        let claude = accounts.isEmpty ? Array(model.limits.claude.windows.prefix(min(2, room))) : []
+        let main = AccountLimits(name: model.limits.claudeName.isEmpty ? L.t("First", "Первый") : model.limits.claudeName,
+                                 limits: model.limits.claude)
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 6) {
                 ColumnHeader(title: "Claude", trailing: LimitFormat.updated(model.limits.claude.updated))
                 IndicatorsToggle(hidden: model.indicatorsHidden, action: model.onToggleIndicators)
             }
-            if claude.isEmpty && codex == nil {
+            if claude.isEmpty && codex == nil && accounts.isEmpty {
                 Text(L.t("No usage data yet", "Пока нет данных о лимитах"))
                     .font(.system(size: 12)).foregroundColor(.white.opacity(0.5)).frame(height: 18)
             }
@@ -285,10 +291,32 @@ struct ClaudeColumn: View {
                 MeterRow(label: w.label, fraction: w.used / 100, color: w.used >= 70 ? usageColor(w.used) : .white,
                          value: LimitFormat.percent(w.used), trailing: LimitFormat.resetShort(w.resetsAt))
             }
+            if !accounts.isEmpty { AccountRow(account: main) }
+            ForEach(accounts, id: \.name) { account in
+                AccountRow(account: account)
+            }
             if let w = codex {
                 MeterRow(label: "Codex", fraction: w.used / 100, color: w.used >= 70 ? usageColor(w.used) : codexBlue,
                          value: LimitFormat.percent(w.used), trailing: LimitFormat.resetShort(w.resetsAt))
             }
+        }
+    }
+}
+
+/// Another Claude account in one line: its fullest window; all of them in the tooltip.
+struct AccountRow: View {
+    let account: AccountLimits
+
+    var body: some View {
+        if let w = account.fullest {
+            MeterRow(label: account.name, fraction: w.used / 100, color: w.used >= 70 ? usageColor(w.used) : .white,
+                     value: LimitFormat.percent(w.used), trailing: "\(w.label) \(LimitFormat.resetShort(w.resetsAt))")
+                .help(account.limits.windows.map { "\($0.label): \(LimitFormat.percent($0.used)), \(LimitFormat.resetIn($0.resetsAt))" }
+                        .joined(separator: "\n") + "\n" + LimitFormat.updated(account.limits.updated))
+        } else {
+            MeterRow(label: account.name, value: "—", trailing: L.t("no data", "нет данных"))
+                .help(L.t("No limits from this account yet: is it signed in under its config_dir?",
+                          "Лимитов этого аккаунта пока нет: выполнен ли вход в его config_dir?"))
         }
     }
 }

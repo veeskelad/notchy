@@ -4,6 +4,8 @@ import Foundation
 //   Claude  the account's limits from Claude Code itself (SDK control request `get_usage`),
 //           asked whenever a session is active; also the status line's `rate_limits`, written to
 //           ~/Library/Application Support/Notchy/limits-claude.json (see README, "Limits").
+//           More Claude accounts (`claude_accounts` in config.json): each signed in under its own
+//           CLAUDE_CONFIG_DIR, asked the same way with that directory.
 //   Codex   the account's limits from Codex's own app server (`codex app-server`,
 //           `account/rateLimits/read`: current for the whole account, whatever device used it);
 //           without it, the latest `token_count` event in ~/.codex/sessions/**/rollout-*.jsonl.
@@ -33,10 +35,38 @@ struct ProviderLimits: Equatable {
     var isEmpty: Bool { windows.isEmpty }
 }
 
+/// Another Claude account, signed in under its own config directory (config.json `claude_accounts`).
+struct ClaudeAccount: Equatable {
+    let name: String
+    let configDir: String
+    /// This account, not the CLI's own, fills the rim around the notch.
+    var rim = false
+}
+
+struct AccountLimits: Equatable {
+    let name: String
+    var limits = ProviderLimits()
+    var rim = false
+
+    /// The window closest to its limit: what one row in the panel shows.
+    var fullest: LimitWindow? { limits.windows.max { $0.used < $1.used } }
+}
+
 struct LimitsSnapshot: Equatable {
     var claude = ProviderLimits()
     var codex = ProviderLimits()
-    var hasData: Bool { !claude.isEmpty || !codex.isEmpty }
+    /// The other Claude accounts, in config order; an account with no data yet is still listed.
+    var accounts: [AccountLimits] = []
+    /// The CLI's own account in the panel once there are others (config.json `claude_name`).
+    var claudeName = ""
+    /// What the rim shows for Claude: the shortest window of the account marked `rim`, else of the CLI's own.
+    var rimWindow: LimitWindow? {
+        if let account = accounts.first(where: { $0.rim }) { return account.limits.windows.first }
+        return claude.windows.first
+    }
+    /// With an account marked `rim` and Codex off, the CLI's own account takes the rim's other half.
+    var rimSplit: Bool { accounts.contains { $0.rim } }
+    var hasData: Bool { !claude.isEmpty || !codex.isEmpty || accounts.contains { !$0.limits.isEmpty } }
 }
 
 final class LimitsStore {
@@ -47,6 +77,7 @@ final class LimitsStore {
     private let claudeFile = "\(Paths.supportDir)/limits-claude.json"
     private let codexRoot = "\(Paths.home)/.codex/sessions"
     private let probes: [String: AccountProbe]
+    private let accounts: [ClaudeAccount]
     private var live: [String: ProviderLimits] = [:]
     private var askedAt: [String: Date] = [:]
     /// Codex limits off (Settings): no app-server, no session logs, nothing shown.
@@ -58,12 +89,19 @@ final class LimitsStore {
         }
     }
 
-    init(codexPath: String, claudePath: String) {
+    init(codexPath: String, claudePath: String, accounts: [ClaudeAccount] = [], claudeName: String = "") {
+        snapshot.claudeName = claudeName
         var probes: [String: AccountProbe] = [:]
         probes["codex"] = AccountProbe.codex(path: codexPath)
         probes["claude"] = AccountProbe.claude(path: claudePath)
+        for account in accounts {
+            probes[LimitsStore.key(account)] = AccountProbe.claude(path: claudePath, account: account)
+        }
         self.probes = probes
+        self.accounts = accounts
     }
+
+    private static func key(_ account: ClaudeAccount) -> String { "claude:\(account.name)" }
 
     func start() {
         guard timer == nil else { return }
@@ -82,11 +120,16 @@ final class LimitsStore {
     /// The limits are about to be shown: bring them up to date if they are more than a minute old.
     func refreshSoon() {
         ask("claude", ifOlderThan: 60)
+        for account in accounts { ask(LimitsStore.key(account), ifOlderThan: 60) }
         if codexEnabled { ask("codex", ifOlderThan: 60) }
     }
 
     /// Some Claude Code session (terminal or IDE) did something: its usage may have moved.
-    func claudeActive() { ask("claude", ifOlderThan: 120) }
+    /// Which account the session uses isn't known here, so every Claude account is asked.
+    func claudeActive() {
+        ask("claude", ifOlderThan: 120)
+        for account in accounts { ask(LimitsStore.key(account), ifOlderThan: 120) }
+    }
 
     func refresh() {
         // Claude has no background poll: it changes only when some session works (claudeActive).
@@ -95,6 +138,11 @@ final class LimitsStore {
         next.claude = LimitsStore.newer(live["claude"], readClaude()) ?? ProviderLimits()
         next.codex = codexEnabled ? (LimitsStore.newer(live["codex"], readCodex()) ?? next.codex) : ProviderLimits()
         next.claude.windows = LimitsStore.expire(next.claude.windows)
+        next.accounts = accounts.map { account in
+            var limits = live[LimitsStore.key(account)] ?? ProviderLimits()
+            limits.windows = LimitsStore.expire(limits.windows)
+            return AccountLimits(name: account.name, limits: limits, rim: account.rim)
+        }
         next.codex.windows = LimitsStore.expire(next.codex.windows)
         if next != snapshot {
             snapshot = next
@@ -273,15 +321,18 @@ final class AccountProbe {
     }
 
     /// Headless, without the user's hooks, MCP servers or a saved session: nothing but the question.
-    static func claude(path: String) -> AccountProbe? {
+    /// `account`: another sign-in, kept by Claude Code under that account's CLAUDE_CONFIG_DIR.
+    static func claude(path: String, account: ClaudeAccount? = nil) -> AccountProbe? {
         let home = Paths.home
         guard let exe = find(path, ["/opt/homebrew/bin/claude", "/usr/local/bin/claude", "\(home)/.local/bin/claude",
                                     "\(home)/.claude/local/claude"]) else { return nil }
+        var environment = ["CLAUDE_CODE_ENTRYPOINT": "sdk-cli"]
+        if let account = account { environment["CLAUDE_CONFIG_DIR"] = (account.configDir as NSString).expandingTildeInPath }
         return AccountProbe(
-            name: "claude", executable: exe,
+            name: account.map { "claude:\($0.name)" } ?? "claude", executable: exe,
             arguments: ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
                         "--no-session-persistence", "--strict-mcp-config", "--settings", "{\"disableAllHooks\": true}"],
-            environment: ["CLAUDE_CODE_ENTRYPOINT": "sdk-cli"],
+            environment: environment,
             requests: [["type": "control_request", "request_id": "notchy-usage", "request": ["subtype": "get_usage"]]],
             isReply: { ($0["type"] as? String) == "control_response" },
             parse: { reply in
