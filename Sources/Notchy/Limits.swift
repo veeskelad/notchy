@@ -171,10 +171,9 @@ final class LimitsStore {
         probe.fetch { [weak self] limits in
             guard let self = self else { return }
             guard let limits = limits else {
-                // Every 5 minutes until an answer comes; the cache fills the gap meanwhile. Asking during the
-                // endpoint's 429 hold doesn't lengthen it (its retry-after counts down), so a longer pause would
-                // only show the number late once the hold is over.
-                self.holdUntil[name] = Date().addingTimeInterval(300)
+                // The endpoint's 429 says how long to wait: ask once, right when that is over, so the
+                // first question of the new window is ours. Without it, every 5 minutes. The cache fills the gap.
+                self.holdUntil[name] = Date().addingTimeInterval(probe.retryAfter.map { $0 + 5 } ?? 300)
                 self.refresh()
                 return
             }
@@ -296,6 +295,10 @@ final class AccountProbe {
     private let queue: DispatchQueue
     private var running = false          // main queue
     private var warned = false
+    /// Claude only: the CLI's debug log, where a 429 from the usage endpoint leaves its retry-after.
+    private var debugFile: String?
+    /// Seconds the usage endpoint asked to wait at the last empty answer, if the CLI said; main queue.
+    private(set) var retryAfter: TimeInterval?
 
     private init(name: String, executable: String, arguments: [String], environment: [String: String] = [:],
                  requests: [[String: Any]], isReply: @escaping ([String: Any]) -> Bool,
@@ -351,7 +354,7 @@ final class AccountProbe {
                                     "\(home)/.claude/local/claude"]) else { return nil }
         var environment = ["CLAUDE_CODE_ENTRYPOINT": "sdk-cli"]
         if let account = account { environment["CLAUDE_CONFIG_DIR"] = (account.configDir as NSString).expandingTildeInPath }
-        return AccountProbe(
+        let probe = AccountProbe(
             name: account.map { "claude:\($0.name)" } ?? "claude", executable: exe,
             arguments: ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
                         "--no-session-persistence", "--strict-mcp-config", "--settings", "{\"disableAllHooks\": true}"],
@@ -366,6 +369,9 @@ final class AccountProbe {
                 result.plan = usage.str("subscription_type")
                 return result
             })
+        let tag = (account?.name ?? "main").unicodeScalars.map { CharacterSet.alphanumerics.contains($0) ? String($0) : "_" }.joined()
+        probe.debugFile = "\(NSTemporaryDirectory())notchy-usage-\(tag).log"
+        return probe
     }
 
     /// The usage endpoint's windows, as `get_usage` and the cache in `.claude.json` both carry them.
@@ -394,13 +400,18 @@ final class AccountProbe {
         guard !running else { return }
         running = true
         queue.async {
+            if let file = self.debugFile { try? FileManager.default.removeItem(atPath: file) }
             var result = self.ask().flatMap(self.parse)
             if result?.isEmpty ?? true { result = nil } else {
                 result?.windows.sort { $0.minutes < $1.minutes }
                 result?.updated = Date()
             }
+            let wait = result == nil ? self.debugFile.flatMap { AccountProbe.retryAfter(inDebugLog: $0) } : nil
+            if let file = self.debugFile { try? FileManager.default.removeItem(atPath: file) }
             DispatchQueue.main.async {
                 self.running = false
+                self.retryAfter = wait
+                if let wait = wait { log("[limits] \(self.name): usage endpoint busy, next try in \(Int(wait)) s") }
                 if result == nil && !self.warned { log("[limits] \(self.name) gave no rate limits"); self.warned = true }
                 if result != nil { self.warned = false }
                 done(result)
@@ -408,10 +419,19 @@ final class AccountProbe {
         }
     }
 
+    /// "fetchUtilization: 429 remembered for this bearer; not asking again for 1710s" in the CLI's debug log.
+    /// The wording is the CLI's own and may change; then nil, and the caller falls back to its own pause.
+    private static func retryAfter(inDebugLog path: String) -> TimeInterval? {
+        guard let text = try? String(contentsOfFile: path, encoding: .utf8),
+              let range = text.range(of: #"not asking again for (\d+)s"#, options: .regularExpression) else { return nil }
+        let digits = text[range].filter(\.isNumber)
+        return TimeInterval(digits).flatMap { $0 > 0 && $0 <= 7200 ? $0 : nil }
+    }
+
     private func ask() -> [String: Any]? {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: executable)
-        proc.arguments = arguments
+        proc.arguments = arguments + (debugFile.map { ["--debug-file", $0] } ?? [])
         proc.currentDirectoryURL = URL(fileURLWithPath: NSTemporaryDirectory())
         // npm launchers are node scripts: launchd's PATH has neither node nor Homebrew.
         var env = ProcessInfo.processInfo.environment
@@ -424,7 +444,13 @@ final class AccountProbe {
         proc.standardOutput = output
         proc.standardError = FileHandle.nullDevice
         do { try proc.run() } catch { return nil }
-        defer { if proc.isRunning { proc.terminate() } }
+        // Let it exit before returning: the CLI writes its debug log on the way out, after the reply.
+        defer {
+            if proc.isRunning { proc.terminate() }
+            let deadline = Date().addingTimeInterval(3)
+            while proc.isRunning && Date() < deadline { usleep(50_000) }
+            if proc.isRunning { kill(proc.processIdentifier, SIGKILL) }
+        }
 
         for request in requests {
             guard let data = try? JSONSerialization.data(withJSONObject: request) else { return nil }
