@@ -86,7 +86,6 @@ final class LimitsStore {
     private var caches: [String: UsageCache] = [:]
     /// After the CLI gave nothing (the endpoint's 429 lasts up to an hour): no new process before this.
     private var holdUntil: [String: Date] = [:]
-    private var misses: [String: Int] = [:]
     /// Codex limits off (Settings): no app-server, no session logs, nothing shown.
     var codexEnabled = true {
         didSet {
@@ -172,14 +171,13 @@ final class LimitsStore {
         probe.fetch { [weak self] limits in
             guard let self = self else { return }
             guard let limits = limits else {
-                // 5, 10, 20, then every 30 minutes until an answer comes; the cache fills the gap meanwhile.
-                let n = (self.misses[name] ?? 0) + 1
-                self.misses[name] = n
-                self.holdUntil[name] = Date().addingTimeInterval(min(1800, 300 * pow(2, Double(n - 1))))
+                // Every 5 minutes until an answer comes; the cache fills the gap meanwhile. Asking during the
+                // endpoint's 429 hold doesn't lengthen it (its retry-after counts down), so a longer pause would
+                // only show the number late once the hold is over.
+                self.holdUntil[name] = Date().addingTimeInterval(300)
                 self.refresh()
                 return
             }
-            self.misses[name] = nil
             self.holdUntil[name] = nil
             if limits.windows != self.live[name]?.windows {
                 log("[limits] \(name) \(limits.plan): " + limits.windows.map { "\($0.label) \(LimitFormat.percent($0.used))" }.joined(separator: ", "))
