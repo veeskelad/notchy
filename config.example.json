@@ -23,5 +23,6 @@
   "activate_app": "auto",
   "language": "auto",
   "quiet_hours": "",
-  "open_at_login": true
+  "open_at_login": true,
+  "claude_accounts": []
 }

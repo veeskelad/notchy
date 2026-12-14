@@ -703,7 +703,8 @@ func cardSummary(_ card: Card) -> String {
 // Nothing can be drawn inside the cutout (there are no pixels under the camera), so at rest
 // the notch stays untouched except for a hairline running around its outline: the left half
 // fills with Claude's 5-hour usage, the right half with Codex's shortest window, both from
-// the top edge down towards the middle. The cutout itself is an invisible hover target;
+// the top edge down towards the middle. With Codex off and an account marked `rim`, the right half
+// is the CLI's own Claude account instead. The cutout itself is an invisible hover target;
 // pointing at it drops the limits card.
 
 struct NotchRimView: View {
@@ -718,7 +719,7 @@ struct NotchRimView: View {
     var body: some View {
         let notch = model.notchWidth > 0 ? model.notchWidth : 140
         let margin = NotchRimView.gap + NotchRimView.line
-        let claude = model.limits.claude.windows.first
+        let claude = model.limits.rimWindow
         let codex = model.limits.codex.windows.first
         ZStack {
             // Hover target over the cutout; nearly transparent so it still receives the pointer.
@@ -727,6 +728,9 @@ struct NotchRimView: View {
                 if model.codexEnabled {
                     rim(left: true, window: claude, color: claudeOrange)
                     rim(left: false, window: codex, color: codexBlue)
+                } else if model.limits.rimSplit {
+                    rim(left: true, window: claude, color: claudeOrange)
+                    rim(left: false, window: model.limits.claude.windows.first, color: claudeOrange)
                 } else {
                     fullRim(window: claude, color: claudeOrange)
                 }

@@ -4,6 +4,11 @@ import Foundation
 //   Claude  the account's limits from Claude Code itself (SDK control request `get_usage`),
 //           asked whenever a session is active; also the status line's `rate_limits`, written to
 //           ~/Library/Application Support/Notchy/limits-claude.json (see README, "Limits").
+//           More Claude accounts (`claude_accounts` in config.json): each signed in under its own
+//           CLAUDE_CONFIG_DIR, asked the same way with that directory.
+//           Claude Code also keeps the endpoint's last answer in `<config>/.claude.json`
+//           (`cachedUsageUtilization`), whichever process of that account got it: read with no network.
+//           When the endpoint answers 429 for a while, that is the freshest anyone has.
 //   Codex   the account's limits from Codex's own app server (`codex app-server`,
 //           `account/rateLimits/read`: current for the whole account, whatever device used it);
 //           without it, the latest `token_count` event in ~/.codex/sessions/**/rollout-*.jsonl.
@@ -33,10 +38,38 @@ struct ProviderLimits: Equatable {
     var isEmpty: Bool { windows.isEmpty }
 }
 
+/// Another Claude account, signed in under its own config directory (config.json `claude_accounts`).
+struct ClaudeAccount: Equatable {
+    let name: String
+    let configDir: String
+    /// This account, not the CLI's own, fills the rim around the notch.
+    var rim = false
+}
+
+struct AccountLimits: Equatable {
+    let name: String
+    var limits = ProviderLimits()
+    var rim = false
+
+    /// The window closest to its limit: what one row in the panel shows.
+    var fullest: LimitWindow? { limits.windows.max { $0.used < $1.used } }
+}
+
 struct LimitsSnapshot: Equatable {
     var claude = ProviderLimits()
     var codex = ProviderLimits()
-    var hasData: Bool { !claude.isEmpty || !codex.isEmpty }
+    /// The other Claude accounts, in config order; an account with no data yet is still listed.
+    var accounts: [AccountLimits] = []
+    /// The CLI's own account in the panel once there are others (config.json `claude_name`).
+    var claudeName = ""
+    /// What the rim shows for Claude: the shortest window of the account marked `rim`, else of the CLI's own.
+    var rimWindow: LimitWindow? {
+        if let account = accounts.first(where: { $0.rim }) { return account.limits.windows.first }
+        return claude.windows.first
+    }
+    /// With an account marked `rim` and Codex off, the CLI's own account takes the rim's other half.
+    var rimSplit: Bool { accounts.contains { $0.rim } }
+    var hasData: Bool { !claude.isEmpty || !codex.isEmpty || accounts.contains { !$0.limits.isEmpty } }
 }
 
 final class LimitsStore {
@@ -47,8 +80,13 @@ final class LimitsStore {
     private let claudeFile = "\(Paths.supportDir)/limits-claude.json"
     private let codexRoot = "\(Paths.home)/.codex/sessions"
     private let probes: [String: AccountProbe]
+    private let accounts: [ClaudeAccount]
     private var live: [String: ProviderLimits] = [:]
     private var askedAt: [String: Date] = [:]
+    private var caches: [String: UsageCache] = [:]
+    /// After the CLI gave nothing (the endpoint's 429 lasts up to an hour): no new process before this.
+    private var holdUntil: [String: Date] = [:]
+    private var misses: [String: Int] = [:]
     /// Codex limits off (Settings): no app-server, no session logs, nothing shown.
     var codexEnabled = true {
         didSet {
@@ -58,12 +96,21 @@ final class LimitsStore {
         }
     }
 
-    init(codexPath: String, claudePath: String) {
+    init(codexPath: String, claudePath: String, accounts: [ClaudeAccount] = [], claudeName: String = "") {
+        snapshot.claudeName = claudeName
         var probes: [String: AccountProbe] = [:]
         probes["codex"] = AccountProbe.codex(path: codexPath)
         probes["claude"] = AccountProbe.claude(path: claudePath)
+        caches["claude"] = UsageCache(path: UsageCache.path(configDir: ProcessInfo.processInfo.environment["CLAUDE_CONFIG_DIR"]))
+        for account in accounts {
+            probes[LimitsStore.key(account)] = AccountProbe.claude(path: claudePath, account: account)
+            caches[LimitsStore.key(account)] = UsageCache(path: UsageCache.path(configDir: account.configDir))
+        }
         self.probes = probes
+        self.accounts = accounts
     }
+
+    private static func key(_ account: ClaudeAccount) -> String { "claude:\(account.name)" }
 
     func start() {
         guard timer == nil else { return }
@@ -82,19 +129,30 @@ final class LimitsStore {
     /// The limits are about to be shown: bring them up to date if they are more than a minute old.
     func refreshSoon() {
         ask("claude", ifOlderThan: 60)
+        for account in accounts { ask(LimitsStore.key(account), ifOlderThan: 60) }
         if codexEnabled { ask("codex", ifOlderThan: 60) }
     }
 
     /// Some Claude Code session (terminal or IDE) did something: its usage may have moved.
-    func claudeActive() { ask("claude", ifOlderThan: 120) }
+    /// Which account the session uses isn't known here, so every Claude account is asked.
+    func claudeActive() {
+        ask("claude", ifOlderThan: 120)
+        for account in accounts { ask(LimitsStore.key(account), ifOlderThan: 120) }
+    }
 
     func refresh() {
         // Claude has no background poll: it changes only when some session works (claudeActive).
         if codexEnabled { ask("codex", ifOlderThan: 300) }
         var next = snapshot
-        next.claude = LimitsStore.newer(live["claude"], readClaude()) ?? ProviderLimits()
+        next.claude = LimitsStore.newer(LimitsStore.newer(live["claude"], readClaude()), caches["claude"]?.read()) ?? ProviderLimits()
         next.codex = codexEnabled ? (LimitsStore.newer(live["codex"], readCodex()) ?? next.codex) : ProviderLimits()
         next.claude.windows = LimitsStore.expire(next.claude.windows)
+        next.accounts = accounts.map { account in
+            let key = LimitsStore.key(account)
+            var limits = LimitsStore.newer(live[key], caches[key]?.read()) ?? ProviderLimits()
+            limits.windows = LimitsStore.expire(limits.windows)
+            return AccountLimits(name: account.name, limits: limits, rim: account.rim)
+        }
         next.codex.windows = LimitsStore.expire(next.codex.windows)
         if next != snapshot {
             snapshot = next
@@ -104,10 +162,25 @@ final class LimitsStore {
 
     private func ask(_ name: String, ifOlderThan seconds: TimeInterval) {
         guard let probe = probes[name] else { return }
-        if let asked = askedAt[name], Date().timeIntervalSince(asked) < seconds { return }
-        askedAt[name] = Date()
+        let now = Date()
+        if let asked = askedAt[name], now.timeIntervalSince(asked) < seconds { return }
+        // No refresh() from here: refresh() itself asks. The 15-second timer picks up the cache.
+        if let hold = holdUntil[name], now < hold { return }
+        // Another process of this account asked the endpoint a moment ago: its answer is in the cache.
+        if let cached = caches[name]?.read()?.updated, now.timeIntervalSince(cached) < seconds { return }
+        askedAt[name] = now
         probe.fetch { [weak self] limits in
-            guard let self = self, let limits = limits else { return }
+            guard let self = self else { return }
+            guard let limits = limits else {
+                // 5, 10, 20, then every 30 minutes until an answer comes; the cache fills the gap meanwhile.
+                let n = (self.misses[name] ?? 0) + 1
+                self.misses[name] = n
+                self.holdUntil[name] = Date().addingTimeInterval(min(1800, 300 * pow(2, Double(n - 1))))
+                self.refresh()
+                return
+            }
+            self.misses[name] = nil
+            self.holdUntil[name] = nil
             if limits.windows != self.live[name]?.windows {
                 log("[limits] \(name) \(limits.plan): " + limits.windows.map { "\($0.label) \(LimitFormat.percent($0.used))" }.joined(separator: ", "))
             }
@@ -273,32 +346,44 @@ final class AccountProbe {
     }
 
     /// Headless, without the user's hooks, MCP servers or a saved session: nothing but the question.
-    static func claude(path: String) -> AccountProbe? {
+    /// `account`: another sign-in, kept by Claude Code under that account's CLAUDE_CONFIG_DIR.
+    static func claude(path: String, account: ClaudeAccount? = nil) -> AccountProbe? {
         let home = Paths.home
         guard let exe = find(path, ["/opt/homebrew/bin/claude", "/usr/local/bin/claude", "\(home)/.local/bin/claude",
                                     "\(home)/.claude/local/claude"]) else { return nil }
+        var environment = ["CLAUDE_CODE_ENTRYPOINT": "sdk-cli"]
+        if let account = account { environment["CLAUDE_CONFIG_DIR"] = (account.configDir as NSString).expandingTildeInPath }
         return AccountProbe(
-            name: "claude", executable: exe,
+            name: account.map { "claude:\($0.name)" } ?? "claude", executable: exe,
             arguments: ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
                         "--no-session-persistence", "--strict-mcp-config", "--settings", "{\"disableAllHooks\": true}"],
-            environment: ["CLAUDE_CODE_ENTRYPOINT": "sdk-cli"],
+            environment: environment,
             requests: [["type": "control_request", "request_id": "notchy-usage", "request": ["subtype": "get_usage"]]],
             isReply: { ($0["type"] as? String) == "control_response" },
             parse: { reply in
                 guard let usage = (reply["response"] as? [String: Any])?["response"] as? [String: Any],
                       let rl = usage["rate_limits"] as? [String: Any] else { return nil }
                 var result = ProviderLimits()
-                for (key, minutes) in [("five_hour", 300), ("seven_day", 10080)] {
-                    guard let w = rl[key] as? [String: Any], let used = (w["utilization"] as? NSNumber)?.doubleValue else { continue }
-                    result.windows.append(LimitWindow(minutes: minutes, used: used, resetsAt: AccountProbe.date(w["resets_at"])))
-                }
+                result.windows = AccountProbe.windows(rl)
                 result.plan = usage.str("subscription_type")
                 return result
             })
     }
 
+    /// The usage endpoint's windows, as `get_usage` and the cache in `.claude.json` both carry them.
+    /// `utilization` is rounded by the server (23 for 22.8); `utilization_precise`, when there, is the real one.
+    static func windows(_ rl: [String: Any]) -> [LimitWindow] {
+        var windows: [LimitWindow] = []
+        for (key, minutes) in [("five_hour", 300), ("seven_day", 10080)] {
+            guard let w = rl[key] as? [String: Any],
+                  let used = ((w["utilization_precise"] ?? w["utilization"]) as? NSNumber)?.doubleValue else { continue }
+            windows.append(LimitWindow(minutes: minutes, used: used, resetsAt: AccountProbe.date(w["resets_at"])))
+        }
+        return windows
+    }
+
     /// "2026-09-30T11:10:00.456835+00:00": ISO 8601 with microseconds, which ISO8601DateFormatter can't read.
-    private static func date(_ value: Any?) -> Date? {
+    static func date(_ value: Any?) -> Date? {
         guard var text = value as? String else { return nil }
         if let dot = text.firstIndex(of: "."), let zone = text[dot...].firstIndex(where: { $0 == "+" || $0 == "-" || $0 == "Z" }) {
             text.removeSubrange(dot..<zone)
@@ -375,8 +460,44 @@ extension ISO8601DateFormatter {
     }()
 }
 
+/// Claude Code's own copy of the usage endpoint's last answer: `cachedUsageUtilization` in `.claude.json`,
+/// written by any process of that account (the app's sessions, the terminal, this probe). Internal to
+/// Claude Code, so read defensively: anything unexpected is no data. Parsed again only when the file changes.
+final class UsageCache {
+    let path: String
+    private var stamp: Date?
+    private var value: ProviderLimits?
+
+    init(path: String) { self.path = path }
+
+    /// `~/.claude.json` without CLAUDE_CONFIG_DIR, `<dir>/.claude.json` with it.
+    static func path(configDir: String?) -> String {
+        guard let dir = configDir, !dir.isEmpty else { return "\(Paths.home)/.claude.json" }
+        return "\((dir as NSString).expandingTildeInPath)/.claude.json"
+    }
+
+    func read() -> ProviderLimits? {
+        let mtime = (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date
+        if mtime == stamp { return value }
+        stamp = mtime
+        value = nil
+        guard let data = FileManager.default.contents(atPath: path),
+              let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let cached = json["cachedUsageUtilization"] as? [String: Any],
+              let fetched = (cached["fetchedAtMs"] as? NSNumber)?.doubleValue,
+              let utilization = cached["utilization"] as? [String: Any]
+        else { return nil }
+        var result = ProviderLimits()
+        result.windows = AccountProbe.windows(utilization).sorted { $0.minutes < $1.minutes }
+        result.updated = Date(timeIntervalSince1970: fetched / 1000)
+        value = result.isEmpty ? nil : result
+        return value
+    }
+}
+
 enum LimitFormat {
-    static func percent(_ v: Double) -> String { "\(Int(v.rounded()))%" }
+    /// Whole percent used, rounded down as claude.ai shows it: 22.8 is 22%, and 100% only at the limit.
+    static func percent(_ v: Double) -> String { "\(Int(v.rounded(.down)))%" }
 
     /// "in 35 min", "in 3 d 11 h"
     static func resetIn(_ date: Date?) -> String {
