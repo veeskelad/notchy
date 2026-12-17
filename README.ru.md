@@ -116,7 +116,7 @@ Claude Code ── плагин «notchy» (хуки) ──► notchy-hook.py
 
 ```bash
 # Notchy: share rate limits with the notch
-rl=$(echo "$input" | jq -c 'select(.rate_limits != null) | {rate_limits, updated_at: (now | floor)}' 2>/dev/null)
+rl=$(echo "$input" | jq -c 'select(.rate_limits != null) | {rate_limits, updated_at: (now | floor), config_dir: (env.CLAUDE_CONFIG_DIR // "")}' 2>/dev/null)
 if [ -n "$rl" ]; then
   n_dir="$HOME/Library/Application Support/Notchy"
   mkdir -p "$n_dir" 2>/dev/null && printf '%s\n' "$rl" > "$n_dir/.limits-claude.$$" 2>/dev/null \
@@ -124,7 +124,7 @@ if [ -n "$rl" ]; then
 fi
 ```
 
-`$input` — JSON, который скрипт прочитал из stdin. Лимиты есть у подписчиков Pro/Max после первого ответа в сессии.
+`$input` — JSON, который скрипт прочитал из stdin. Лимиты есть у подписчиков Pro/Max после первого ответа в сессии. По `config_dir` Notchy понимает, под каким аккаунтом идёт сессия: лимиты сессии другого аккаунта из `claude_accounts` попадают в его строку.
 </details>
 
 <details>

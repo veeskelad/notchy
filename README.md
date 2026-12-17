@@ -116,7 +116,7 @@ Add this to the end of your status line script (the one in `statusLine.command`;
 
 ```bash
 # Notchy: share rate limits with the notch
-rl=$(echo "$input" | jq -c 'select(.rate_limits != null) | {rate_limits, updated_at: (now | floor)}' 2>/dev/null)
+rl=$(echo "$input" | jq -c 'select(.rate_limits != null) | {rate_limits, updated_at: (now | floor), config_dir: (env.CLAUDE_CONFIG_DIR // "")}' 2>/dev/null)
 if [ -n "$rl" ]; then
   n_dir="$HOME/Library/Application Support/Notchy"
   mkdir -p "$n_dir" 2>/dev/null && printf '%s\n' "$rl" > "$n_dir/.limits-claude.$$" 2>/dev/null \
@@ -124,7 +124,7 @@ if [ -n "$rl" ]; then
 fi
 ```
 
-`$input` is the JSON your script read from stdin. Rate limits are present for Pro/Max subscribers after the first response in a session.
+`$input` is the JSON your script read from stdin. Rate limits are present for Pro/Max subscribers after the first response in a session. `config_dir` tells Notchy which account the session runs under, so a session of another account in `claude_accounts` fills that account's row.
 </details>
 
 <details>

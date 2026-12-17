@@ -3,7 +3,8 @@ import Foundation
 // Usage limits for the notch wings.
 //   Claude  the account's limits from Claude Code itself (SDK control request `get_usage`),
 //           asked whenever a session is active; also the status line's `rate_limits`, written to
-//           ~/Library/Application Support/Notchy/limits-claude.json (see README, "Limits").
+//           ~/Library/Application Support/Notchy/limits-claude.json (see README, "Limits"). Every session
+//           writes that one file, whichever account it runs under: its `config_dir` says whose it is.
 //           More Claude accounts (`claude_accounts` in config.json): each signed in under its own
 //           CLAUDE_CONFIG_DIR, asked the same way with that directory.
 //           Claude Code also keeps the endpoint's last answer in `<config>/.claude.json`
@@ -87,6 +88,8 @@ final class LimitsStore {
     private var live: [String: ProviderLimits] = [:]
     private var askedAt: [String: Date] = [:]
     private var caches: [String: UsageCache] = [:]
+    /// `.claude.json` of the config directories the status line names: whose sign-in each one holds.
+    private var dirCaches: [String: UsageCache] = [:]
     /// After the CLI gave nothing (the endpoint's 429 lasts up to an hour): no new process before this.
     private var holdUntil: [String: Date] = [:]
     /// Codex limits off (Settings): no app-server, no session logs, nothing shown.
@@ -146,12 +149,14 @@ final class LimitsStore {
         // Claude has no background poll: it changes only when some session works (claudeActive).
         if codexEnabled { ask("codex", ifOlderThan: 300) }
         var next = snapshot
-        next.claude = LimitsStore.newer(LimitsStore.newer(live["claude"], readClaude()), caches["claude"]?.read()) ?? ProviderLimits()
+        let line = readStatusLine()
+        func fromLine(_ key: String) -> ProviderLimits? { line?.owner == key ? line?.limits : nil }
+        next.claude = LimitsStore.newer(LimitsStore.newer(live["claude"], fromLine("claude")), caches["claude"]?.read()) ?? ProviderLimits()
         next.codex = codexEnabled ? (LimitsStore.newer(live["codex"], readCodex()) ?? next.codex) : ProviderLimits()
         next.claude.windows = LimitsStore.expire(next.claude.windows)
         next.accounts = accounts.map { account in
             let key = LimitsStore.key(account)
-            var limits = LimitsStore.newer(live[key], caches[key]?.read()) ?? ProviderLimits()
+            var limits = LimitsStore.newer(LimitsStore.newer(live[key], fromLine(key)), caches[key]?.read()) ?? ProviderLimits()
             limits.windows = LimitsStore.expire(limits.windows)
             return AccountLimits(name: account.name, limits: limits, rim: account.rim)
         }
@@ -206,7 +211,9 @@ final class LimitsStore {
 
     // MARK: Claude
 
-    private func readClaude() -> ProviderLimits? {
+    /// The status line's limits and the account they belong to ("claude" or an account key);
+    /// nil when they are some other account's.
+    private func readStatusLine() -> (limits: ProviderLimits, owner: String)? {
         guard let data = FileManager.default.contents(atPath: claudeFile),
               let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let rl = json["rate_limits"] as? [String: Any]
@@ -218,7 +225,32 @@ final class LimitsStore {
             result.windows.append(LimitWindow(minutes: minutes, used: used, resetsAt: reset))
         }
         if let ts = (json["updated_at"] as? NSNumber)?.doubleValue { result.updated = Date(timeIntervalSince1970: ts) }
-        return result.isEmpty ? nil : result
+        guard !result.isEmpty else { return nil }
+        guard let dir = json["config_dir"] as? String else {
+            // The old snippet doesn't say whose the limits are. Another account's week ends at another time:
+            // a weekly reset an hour or more away from this account's own (still ahead) is not this account's.
+            let own = caches["claude"]?.read()?.windows.first { $0.minutes == 10080 }?.resetsAt
+            let line = result.windows.first { $0.minutes == 10080 }?.resetsAt
+            if let own = own, let line = line, own > Date(), abs(own.timeIntervalSince(line)) >= 3600 { return nil }
+            return (result, "claude")
+        }
+        return statusLineOwner(dir).map { (result, $0) }
+    }
+
+    /// The account signed in under `dir` (empty: no CLAUDE_CONFIG_DIR), matched by its account id.
+    private func statusLineOwner(_ dir: String) -> String? {
+        let keys = ["claude"] + accounts.map(LimitsStore.key)
+        let path = UsageCache.path(configDir: dir)
+        if dirCaches[path] == nil { dirCaches[path] = UsageCache(path: path) }
+        _ = dirCaches[path]?.read()
+        if let id = dirCaches[path]?.accountID {
+            return keys.first { key in
+                _ = caches[key]?.read()
+                return caches[key]?.accountID == id
+            }
+        }
+        // No account id to go by: only the very same config file counts.
+        return keys.first { caches[$0]?.path == path }
     }
 
     // MARK: Codex
@@ -494,13 +526,20 @@ final class UsageCache {
     let path: String
     private var stamp: Date?
     private var value: ProviderLimits?
+    /// `oauthAccount.accountUuid`: which sign-in this config holds. As fresh as the last read().
+    private(set) var accountID: String?
 
     init(path: String) { self.path = path }
 
     /// `~/.claude.json` without CLAUDE_CONFIG_DIR, `<dir>/.claude.json` with it.
+    /// CLAUDE_CONFIG_DIR=~/.claude keeps using ~/.claude.json while ~/.claude/.claude.json does not exist.
     static func path(configDir: String?) -> String {
-        guard let dir = configDir, !dir.isEmpty else { return "\(Paths.home)/.claude.json" }
-        return "\((dir as NSString).expandingTildeInPath)/.claude.json"
+        let home = "\(Paths.home)/.claude.json"
+        guard let dir = configDir, !dir.isEmpty else { return home }
+        let expanded = ((dir as NSString).expandingTildeInPath as NSString).standardizingPath
+        let path = "\(expanded)/.claude.json"
+        if expanded == "\(Paths.home)/.claude" && !FileManager.default.fileExists(atPath: path) { return home }
+        return path
     }
 
     func read() -> ProviderLimits? {
@@ -508,9 +547,11 @@ final class UsageCache {
         if mtime == stamp { return value }
         stamp = mtime
         value = nil
+        accountID = nil
         guard let data = FileManager.default.contents(atPath: path),
-              let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              let cached = json["cachedUsageUtilization"] as? [String: Any],
+              let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
+        accountID = (json["oauthAccount"] as? [String: Any])?["accountUuid"] as? String
+        guard let cached = json["cachedUsageUtilization"] as? [String: Any],
               let fetched = (cached["fetchedAtMs"] as? NSNumber)?.doubleValue,
               let utilization = cached["utilization"] as? [String: Any]
         else { return nil }
