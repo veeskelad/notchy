@@ -62,13 +62,16 @@ struct LimitsSnapshot: Equatable {
     var accounts: [AccountLimits] = []
     /// The CLI's own account in the panel once there are others (config.json `claude_name`).
     var claudeName = ""
-    /// What the rim shows for Claude: the shortest window of the account marked `rim`, else of the CLI's own.
+    /// What the rim shows for Claude: the fullest window of the account marked `rim` (the one its panel row
+    /// shows: a spent week with an empty 5 h must not look like room), else the CLI's own shortest.
     var rimWindow: LimitWindow? {
-        if let account = accounts.first(where: { $0.rim }) { return account.limits.windows.first }
+        if let account = accounts.first(where: { $0.rim }) { return account.fullest }
         return claude.windows.first
     }
     /// With an account marked `rim` and Codex off, the CLI's own account takes the rim's other half.
     var rimSplit: Bool { accounts.contains { $0.rim } }
+    /// The CLI's own half of a split rim: its fullest window, like its row in the panel.
+    var rimSplitWindow: LimitWindow? { claude.windows.max { $0.used < $1.used } }
     var hasData: Bool { !claude.isEmpty || !codex.isEmpty || accounts.contains { !$0.limits.isEmpty } }
 }
 
