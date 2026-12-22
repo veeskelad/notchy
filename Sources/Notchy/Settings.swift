@@ -54,6 +54,17 @@ final class SettingsWindow {
 
     init(coordinator: Coordinator) { self.coordinator = coordinator }
 
+    /// Dev aid: the window's content as a PNG.
+    func snapshot(to path: String) {
+        show()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+            guard let view = self?.window?.contentView, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+            view.cacheDisplay(in: view.bounds, to: rep)
+            try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+            self?.window?.orderOut(nil)
+        }
+    }
+
     func show() {
         guard let coordinator = coordinator else { return }
         if window == nil {

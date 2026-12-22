@@ -60,6 +60,13 @@ final class FanControl: ObservableObject {
 
     // MARK: Connection
 
+    /// launchd may need a moment to start a helper that was just installed.
+    private func connect(retries: Int) {
+        connect()
+        guard fd < 0, retries > 0, installed else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.connect(retries: retries - 1) }
+    }
+
     func connect() {
         guard installed else {
             disconnect()
@@ -132,7 +139,7 @@ final class FanControl: ObservableObject {
     private static func explain(_ reason: FanGovernor.Reason) -> String {
         switch reason {
         case .none, .timeout: return ""
-        case .overheat: return L.t("Hot: macOS took over", "Перегрев: управляет macOS")
+        case .overheat: return L.t("Too hot: full speed", "Перегрев: включён максимум")
         case .sensors: return L.t("No temperature sensors", "Нет датчиков температуры")
         case .refused: return L.t("This Mac refused", "Этот Mac не разрешил")
         }
@@ -190,7 +197,7 @@ final class FanControl: ObservableObject {
                     self.problem = L.t("Failed, see the log", "Ошибка, см. лог")
                 }
                 self.disconnect()
-                self.connect()
+                self.connect(retries: arguments[0] == "install" ? 10 : 0)
             }
         }
         do { try process.run() } catch {

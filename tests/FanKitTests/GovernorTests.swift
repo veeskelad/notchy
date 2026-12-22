@@ -48,21 +48,22 @@ final class GovernorTests: XCTestCase {
         XCTAssertEqual(fans.manual, [false, false])
     }
 
-    func testOverheatReleasesExceptAtFullSpeed() {
+    func testOverheatMeansFullSpeed() {
         governor.set(50, owner: 1, now: 0)
-        fans.heat = 101
+        fans.heat = 106
         governor.tick(now: 1); governor.tick(now: 2)
         fans.heat = 90
         governor.tick(now: 3)              // a short spike is forgiven
-        fans.heat = 101
+        fans.heat = 106
         governor.tick(now: 4); governor.tick(now: 5)
         XCTAssertEqual(governor.percent, 50)
         governor.tick(now: 6)
         XCTAssertEqual(governor.reason, .overheat)
-        XCTAssertEqual(fans.manual, [false, false])
-        governor.set(100, owner: 1, now: 7)
-        for t in 8...12 { governor.tick(now: TimeInterval(t)) }
         XCTAssertEqual(governor.percent, 100)
+        XCTAssertEqual(fans.target, [5200, 6200])
+        XCTAssertEqual(fans.manual, [true, true])
+        governor.left(1)
+        XCTAssertEqual(fans.manual, [false, false])
     }
 
     func testNoSensorsNoManualMode() {

@@ -26,12 +26,14 @@ public final class SMCFans: FanHardware {
 }
 
 /// When the fans may be held at a speed, and when they go back to macOS: the owner leaves or falls
-/// silent (also across sleep), the CPU overheats, or its temperature can't be read.
+/// silent (also across sleep), or the CPU temperature can't be read. An overheating CPU gets full speed
+/// instead: macOS, keeping things quiet, may run the fans slower than the user did.
 public final class FanGovernor {
     public enum Reason: String { case none, overheat, timeout, sensors, refused }
 
     public static let silence: TimeInterval = 15
-    public static let hot: Float = 100
+    /// Under a heavy build macOS itself lets an M1 Pro core reach 102.
+    public static let hot: Float = 105
     static let strikesAllowed = 3
 
     private let hardware: FanHardware
@@ -82,8 +84,12 @@ public final class FanGovernor {
         }
         blindStrikes = 0
         hotStrikes = t >= FanGovernor.hot ? hotStrikes + 1 : 0
-        // At full speed macOS could only slow the fans down.
-        if hotStrikes >= FanGovernor.strikesAllowed && percent < 100 { return release(.overheat) }
+        if hotStrikes >= FanGovernor.strikesAllowed && percent < 100 {
+            self.percent = 100
+            reason = .overheat
+            if !apply() { release(.refused) }
+            return
+        }
         // macOS took a fan back by itself: ask again.
         if hardware.fans().contains(where: { hardware.isManual($0.id) != true }), !apply() { release(.refused) }
     }

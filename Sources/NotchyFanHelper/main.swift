@@ -7,6 +7,7 @@ import Foundation
 //
 //   NotchyFanHelper --uid 501                      serve that user (the launchd job)
 //   NotchyFanHelper --uid 501 --simulate SOCKET    made-up fans, for tests; needs no root
+//   NotchyFanHelper --probe                        print what the SMC says, change nothing; needs no root
 
 func say(_ s: String) { print("\(ISO8601DateFormatter().string(from: Date())) \(s)"); fflush(stdout) }
 func fail(_ s: String) -> Never { say(s); exit(1) }
@@ -27,6 +28,15 @@ let args = CommandLine.arguments
 func option(_ name: String) -> String? {
     guard let i = args.firstIndex(of: name), i + 1 < args.count else { return nil }
     return args[i + 1]
+}
+if args.contains("--probe") {
+    guard let smc = SMC() else { fail("no SMC") }
+    let real = SMCFans(smc)
+    for f in real.fans() {
+        print("fan\(f.id) \(Int(f.rpm)) rpm of \(Int(f.low))-\(Int(f.high)), \(real.isManual(f.id).map { $0 ? "manual" : "auto" } ?? "mode unreadable")")
+    }
+    print("hottest core \(real.hottest().map { String(format: "%.1f", $0) } ?? "unreadable")")
+    exit(0)
 }
 guard let uidText = option("--uid"), let allowed = uid_t(uidText) else { fail("usage: --uid UID [--simulate SOCKET]") }
 let simulated = option("--simulate")

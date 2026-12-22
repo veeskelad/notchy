@@ -263,6 +263,7 @@ final class Coordinator {
             if let texts = json["clip_texts"] as? [String] { notch?.model.clipboard.inject(texts) }
             if let files = json["convert_files"] as? [String] { notch?.accept(files.map { URL(fileURLWithPath: $0) }) }
             if let f = ImageFormat(rawValue: json.str("convert_to")) { notch?.convert(to: f) }
+            if json["settings_snapshot"] != nil { settings.snapshot(to: json.str("settings_snapshot")) }
             let shot = json.str("snapshot")
             if !shot.isEmpty {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in self?.notch?.snapshot(to: shot) }

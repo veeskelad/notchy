@@ -71,7 +71,8 @@ New Claude Code sessions pick up the hooks; restart running ones.
 The System tab shows fan speed on Apple silicon Macs with fans. "Turn on fan control…" asks for the administrator password once and installs a small helper that runs as root (`/Library/PrivilegedHelperTools/com.notchy.fans`): macOS lets nobody else set the speed. After that there are Auto, a slider and Max.
 
 - The helper accepts a percentage of the maker's own speed range and nothing else, only from your user account.
-- The fans go back to macOS when Notchy quits or hangs, when the Mac sleeps, and when a CPU core stays at 100 °C (except at Max). Manual speed is never restored after a restart.
+- The fans go back to macOS when Notchy quits or hangs and when the Mac sleeps. Manual speed is never restored after a restart.
+- If a CPU core stays at 105 °C while you hold the speed, the helper switches to Max.
 - 0% is the lowest speed the maker allows. macOS doesn't raise it for you while you hold it, so use low speeds with care.
 - Checked on a MacBook Pro with M1 Pro, macOS 26. A Mac that refuses says so in the tab and stays on Auto.
 
