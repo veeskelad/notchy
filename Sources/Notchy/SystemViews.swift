@@ -1,10 +1,28 @@
 import AppKit
+import FanKit
 import SwiftUI
 
 // The System tab (load in detail and the apps behind it) and the compact alert the notch grows
 // into when the Mac needs a glance: sustained CPU load, memory pressure, heat, a nearly full disk.
 
 struct SystemTab: View {
+    @ObservedObject var system: SystemMonitor
+    let fans: FanControl
+
+    var body: some View {
+        VStack(spacing: 0) {
+            SystemLoad(system: system)
+            if !system.stats.fans.isEmpty {
+                FanRow(control: fans, fans: system.stats.fans)
+                    .padding(.horizontal, 22).padding(.bottom, 16)
+            }
+        }
+        .onAppear { system.retain(); fans.connect() }
+        .onDisappear { system.release() }
+    }
+}
+
+private struct SystemLoad: View {
     @ObservedObject var system: SystemMonitor
     @State private var byMemory = false
 
@@ -73,8 +91,6 @@ struct SystemTab: View {
         .padding(.top, 6)
         .padding(.bottom, 18)
         .frame(height: 214, alignment: .top)
-        .onAppear { system.retain() }
-        .onDisappear { system.release() }
     }
 
     private func stat(_ label: String, _ value: String, color: Color = .white) -> some View {

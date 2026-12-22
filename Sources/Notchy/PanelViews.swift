@@ -153,7 +153,7 @@ struct PanelView: View {
             case .notes: NotesTab(model: model, notes: model.notes)
             case .radar: RadarTab(radar: model.radar)
             case .convert: ConvertTab(model: model)
-            case .system: SystemTab(system: system)
+            case .system: SystemTab(system: system, fans: model.fans)
             }
         }
     }

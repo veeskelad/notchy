@@ -30,11 +30,13 @@ VFSEOF
 fi
 
 swift build -c release ${EXTRA[@]+"${EXTRA[@]}"} >&2
-BIN="$(swift build -c release --show-bin-path)/Notchy"
+BIN_DIR="$(swift build -c release --show-bin-path)"
 
 # Assembled in place: every file of the bundle is written on each build, nothing is left over.
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp "$BIN" "$APP/Contents/MacOS/Notchy"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Helpers"
+cp "$BIN_DIR/Notchy" "$APP/Contents/MacOS/Notchy"
+cp "$BIN_DIR/NotchyFanHelper" "$APP/Contents/Helpers/NotchyFanHelper"
+cp scripts/fan-helper.sh "$APP/Contents/Resources/fan-helper.sh"
 cp App/Info.plist "$APP/Contents/Info.plist"
 if [[ -f App/Notchy.icns ]]; then cp App/Notchy.icns "$APP/Contents/Resources/"; fi
 
@@ -43,9 +45,11 @@ if [[ -z "$IDENTITY" ]]; then
     IDENTITY="Notchy Local Signing"   # a self-signed code signing certificate, see README
 fi
 if [[ -n "$IDENTITY" ]] && security find-identity -p codesigning 2>/dev/null | grep -qF "\"$IDENTITY\""; then
+    codesign --force --sign "$IDENTITY" --identifier com.notchy.fans "$APP/Contents/Helpers/NotchyFanHelper" >&2
     codesign --force --sign "$IDENTITY" --identifier "$BUNDLE_ID" "$APP" >&2
     echo "signed with \"$IDENTITY\"" >&2
 else
+    codesign --force --sign - --identifier com.notchy.fans "$APP/Contents/Helpers/NotchyFanHelper" >&2
     codesign --force --sign - --identifier "$BUNDLE_ID" "$APP" >&2
     echo "signed ad-hoc: Accessibility has to be granted again after every rebuild" >&2
 fi

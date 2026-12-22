@@ -51,6 +51,7 @@ final class NotchModel: ObservableObject {
     @Published var bannerVisible = false
     @Published var selectedId: String?
     @Published var editing = false
+    let fans = FanControl()
     @Published var limits = LimitsSnapshot()
     @Published var notchWidth: CGFloat = 0
     @Published var notchHeight: CGFloat = 32

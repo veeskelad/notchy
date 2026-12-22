@@ -30,6 +30,14 @@ quit_notchy() {
 if [[ "${1:-}" == "--uninstall" ]]; then
     echo -e "\n${BOLD}Uninstalling Notchy...${NC}\n"
     quit_notchy
+    if [[ -e /Library/PrivilegedHelperTools/com.notchy.fans ]]; then
+        echo "  The fan helper runs as root; removing it needs your password."
+        if sudo /bin/sh "$PROJECT_DIR/scripts/fan-helper.sh" uninstall; then
+            log_ok "Removed the fan helper"
+        else
+            log_warn "The fan helper is still installed: sudo sh scripts/fan-helper.sh uninstall"
+        fi
+    fi
     [[ -d "$APP_DIR" ]] && rm -rf "$APP_DIR" && log_ok "Removed $APP_DIR"
     rm -rf "$SUPPORT_DIR"
     echo -e "\nConfig kept at: $CONFIG_DIR"

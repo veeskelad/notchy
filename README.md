@@ -29,7 +29,7 @@ Native Swift, everything stays on your Mac, nothing the menu bar already shows.
 <td><img src="docs/screenshots/en-notes.png" alt="A note on the left, tasks on the right"><br><b>Notes and tasks.</b> <i>To Notes</i> saves to the Notes app. Claude Code sessions can add tasks too.</td>
 </tr>
 <tr>
-<td><img src="docs/screenshots/en-system.png" alt="System tab: CPU graph, memory, swap, heat, disk, network, top apps"><br><b>The Mac at a glance.</b> CPU with a graph, memory pressure, swap, heat, disk, network and the apps behind the load.</td>
+<td><img src="docs/screenshots/en-system.png" alt="System tab: CPU graph, memory, swap, heat, disk, network, top apps"><br><b>The Mac at a glance.</b> CPU with a graph, memory pressure, swap, heat, disk, network and the apps behind the load. Fan speed too, with optional manual control.</td>
 <td><img src="docs/screenshots/en-radar.png" alt="Radar: a finding that needs a decision"><br><b>Radar.</b> New Claude Code releases against the version you have, plus cards from your own scripts. <i>Task for an agent</i> copies a ready update task.</td>
 </tr>
 <tr>
@@ -64,6 +64,19 @@ New Claude Code sessions pick up the hooks; restart running ones.
 **Permissions** (System Settings):
 - Privacy & Security → Accessibility → Notchy: lets it read the front IDE window title, so it knows which session you're looking at.
 - Notifications → Notchy: only with `system_notifications`.
+
+<details>
+<summary>Fan control</summary>
+
+The System tab shows fan speed on Apple silicon Macs with fans. "Turn on fan control…" asks for the administrator password once and installs a small helper that runs as root (`/Library/PrivilegedHelperTools/com.notchy.fans`): macOS lets nobody else set the speed. After that there are Auto, a slider and Max.
+
+- The helper accepts a percentage of the maker's own speed range and nothing else, only from your user account.
+- The fans go back to macOS when Notchy quits or hangs, when the Mac sleeps, and when a CPU core stays at 100 °C (except at Max). Manual speed is never restored after a restart.
+- 0% is the lowest speed the maker allows. macOS doesn't raise it for you while you hold it, so use low speeds with care.
+- Checked on a MacBook Pro with M1 Pro, macOS 26. A Mac that refuses says so in the tab and stays on Auto.
+
+Remove it in Settings → Fans, or with `sudo sh scripts/fan-helper.sh uninstall`.
+</details>
 
 <details>
 <summary>Keeping Accessibility across rebuilds</summary>

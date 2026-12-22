@@ -1,5 +1,6 @@
 import AppKit
 import Darwin
+import FanKit
 import Foundation
 import IOKit.ps
 
@@ -48,6 +49,7 @@ struct SystemStats: Equatable {
     var netIn: Double = 0               // bytes per second
     var netOut: Double = 0
     var thermal: ProcessInfo.ThermalState = .nominal
+    var fans: [Fan] = []                // empty: no fans, or an Intel Mac
     var topCPU: [AppUsage] = []
     var topMemory: [AppUsage] = []
     var sampled = false                 // CPU has a real value (it needs two samples)
@@ -102,6 +104,8 @@ final class SystemMonitor: ObservableObject {
     var alertsEnabled = true { didSet { if !alertsEnabled { alert = nil } } }
     /// Screenshots of test instances: stands in for the busiest app, so real ones stay out of the frame.
     var demoApp: AppUsage?
+    var demoFans: [Fan]?
+    private let smc = SMC()
     /// Called on the main queue when the charger is plugged in or removed.
     var onPowerChange: (BatteryState) -> Void = { _ in }
 
@@ -189,6 +193,7 @@ final class SystemMonitor: ObservableObject {
                 s.diskTotal = Int64(disk.volumeTotalCapacity ?? 0)
             }
         }
+        if foreground || ticks == 1 { s.fans = demoFans ?? smc?.fans() ?? [] }
         if foreground, let (bytesIn, bytesOut) = networkBytes() {
             if let last = lastNet {
                 let dt = max(0.5, now.timeIntervalSince(last.at))

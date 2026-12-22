@@ -1,4 +1,5 @@
 import AppKit
+import FanKit
 import SwiftUI
 
 // Ties hook messages, visibility, the notch and system notifications together.
@@ -134,6 +135,7 @@ final class Coordinator {
 
     var currentConfig: Config { config }
     var indicatorsHidden: Bool { indicators.hidden }
+    var fans: FanControl? { system.stats.fans.isEmpty ? nil : notch?.model.fans }
 
     func setClaudeEnabled(_ on: Bool) {
         guard on != claudeEnabled else { return }
@@ -237,6 +239,11 @@ final class Coordinator {
             if json["demo_app"] != nil {
                 system.demoApp = AppUsage(name: "Xcode", path: "/Applications/Xcode.app", cpu: 64, memory: 3_400_000_000)
             }
+            if json["demo_fans"] != nil {
+                system.demoFans = [Fan(id: 0, rpm: 2310, low: 1200, high: 5779), Fan(id: 1, rpm: 2502, low: 1200, high: 6241)]
+            }
+            if let p = (json["fan_percent"] as? NSNumber)?.intValue { notch?.model.fans.set(p) }
+            if json["fan_auto"] != nil { notch?.model.fans.auto() }
             if let m = (json["timer_minutes"] as? NSNumber)?.doubleValue { notch?.model.timer.start(minutes: m) }
             if let files = json["shelf_files"] as? [String] { notch?.model.shelf.add(files.map { URL(fileURLWithPath: $0) }) }
             if json["drop_side"] != nil, let m = notch?.model {   // stand-in for a drag over the notch

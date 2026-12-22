@@ -73,6 +73,34 @@ final class SettingsWindow {
     }
 }
 
+/// The fan helper runs as root, so it is visible here and can be removed.
+struct FanSettings: View {
+    @ObservedObject var control: FanControl
+
+    var body: some View {
+        Section(L.t("Fans", "Вентиляторы")) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(L.t("Fan control", "Управление вентиляторами"))
+                    Text(L.t("A small helper with administrator rights sets the speed from the System tab",
+                             "Скорость на вкладке «Система» меняет маленькая служба с правами администратора"))
+                        .font(.caption).foregroundColor(.secondary)
+                }
+                Spacer()
+                if control.helper != .missing {
+                    Button(L.t("Remove…", "Удалить…")) { control.uninstall() }.disabled(control.installing)
+                }
+                if control.helper != .ready {
+                    Button(control.helper == .outdated ? L.t("Update…", "Обновить…") : L.t("Install…", "Установить…")) {
+                        control.install()
+                    }
+                    .disabled(control.installing)
+                }
+            }
+        }
+    }
+}
+
 struct SettingsView: View {
     @ObservedObject var model: SettingsModel
 
@@ -97,6 +125,7 @@ struct SettingsView: View {
                     }
                 }
             }
+            if let fans = model.coordinator?.fans { FanSettings(control: fans) }
             Section("Claude Code") {
                 Toggle(isOn: $model.claude) {
                     VStack(alignment: .leading, spacing: 2) {
