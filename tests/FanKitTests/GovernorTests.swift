@@ -51,13 +51,14 @@ final class GovernorTests: XCTestCase {
     func testOverheatMeansFullSpeed() {
         governor.set(50, owner: 1, now: 0)
         fans.heat = 106
-        governor.tick(now: 1); governor.tick(now: 2)
+        governor.tick(now: 1); governor.tick(now: 3)
         fans.heat = 90
-        governor.tick(now: 3)              // a short spike is forgiven
+        governor.tick(now: 5)              // a short spike is forgiven
         fans.heat = 106
-        governor.tick(now: 4); governor.tick(now: 5)
+        governor.tick(now: 7); governor.tick(now: 9)
+        for i in 0..<20 { governor.tick(now: 9 + Double(i) / 20) }   // a slider drag wakes the loop often
         XCTAssertEqual(governor.percent, 50)
-        governor.tick(now: 6)
+        governor.tick(now: 11)
         XCTAssertEqual(governor.reason, .overheat)
         XCTAssertEqual(governor.percent, 100)
         XCTAssertEqual(fans.target, [5200, 6200])
@@ -74,7 +75,7 @@ final class GovernorTests: XCTestCase {
         fans.heat = 70
         governor.set(50, owner: 1, now: 0)
         fans.heat = nil
-        for t in 1...3 { governor.tick(now: TimeInterval(t)) }
+        for t in [1, 3, 5] { governor.tick(now: TimeInterval(t)) }
         XCTAssertEqual(governor.reason, .sensors)
     }
 

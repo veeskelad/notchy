@@ -96,6 +96,9 @@ struct FanSettings: View {
                     Text(L.t("A small helper with administrator rights sets the speed from the System tab",
                              "Скорость на вкладке «Система» меняет маленькая служба с правами администратора"))
                         .font(.caption).foregroundColor(.secondary)
+                    if !control.installError.isEmpty {
+                        Text(control.installError).font(.caption).foregroundColor(.orange)
+                    }
                 }
                 Spacer()
                 if control.helper != .missing {

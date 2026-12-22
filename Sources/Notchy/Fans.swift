@@ -1,5 +1,7 @@
 import AppKit
+import CryptoKit
 import FanKit
+import Security
 import SwiftUI
 
 // Fan speed in the System tab. Reading needs no rights (SystemMonitor); setting goes through a small root
@@ -13,11 +15,13 @@ final class FanControl: ObservableObject {
     @Published private(set) var percent: Int?      // nil: macOS is in charge
     @Published private(set) var installing = false
     @Published private(set) var problem = ""
+    @Published private(set) var installError = ""   // apart from `problem`: status replies clear that one
 
     private var fd: Int32 = -1
     private var source: DispatchSourceRead?
     private var buffer = ""
-    private var ping: Timer?
+    private var ping: DispatchSourceTimer?
+    private var activity: NSObjectProtocol?
     private var wanted: Int?                       // the latest slider value not sent yet
     private var sendPending = false
 
@@ -38,6 +42,7 @@ final class FanControl: ObservableObject {
     func set(_ value: Int) {
         percent = value   // the slider follows the pointer; the helper's answer corrects it
         problem = ""
+        installError = ""
         wanted = value
         guard !sendPending else { return }
         sendPending = true
@@ -54,6 +59,7 @@ final class FanControl: ObservableObject {
     func auto() {
         wanted = nil
         problem = ""
+        installError = ""
         percent = nil
         send(.auto)
     }
@@ -147,11 +153,20 @@ final class FanControl: ObservableObject {
 
     private func updatePing() {
         if percent == nil {
-            ping?.invalidate()
+            ping?.cancel()
             ping = nil
+            if let a = activity { ProcessInfo.processInfo.endActivity(a) }
+            activity = nil
         } else if ping == nil {
-            ping = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in self?.send(.ping) }
-            ping?.tolerance = 1
+            // On the main queue on purpose: a hung app stops pinging. Unlike a Timer it runs while a menu is open.
+            let timer = DispatchSource.makeTimerSource(queue: .main)
+            timer.schedule(deadline: .now() + 5, repeating: 5, leeway: .seconds(1))
+            timer.setEventHandler { [weak self] in self?.send(.ping) }
+            timer.resume()
+            ping = timer
+            // App Nap would delay the pings past the helper's patience.
+            activity = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep,
+                                                             reason: "Holding the fan speed")
         }
     }
 
@@ -159,16 +174,39 @@ final class FanControl: ObservableObject {
 
     func install() {
         let tool = Bundle.main.bundlePath + "/Contents/Helpers/NotchyFanHelper"
-        run(["install", tool, String(getuid())])
+        guard let data = FileManager.default.contents(atPath: tool) else { return }
+        let sum = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        run(["install", tool, String(getuid()), sum])
     }
 
     func uninstall() { run(["uninstall"]) }
 
-    /// macOS shows its own password dialog; Notchy never sees the password.
+    /// The bundle on disk is still the code that is running. Any program of the user can write to
+    /// /Applications/Notchy.app, and what goes to the administrator shell must not be its work.
+    static func bundleIntact() -> Bool {
+        var me: SecCode?, onDisk: SecStaticCode?, mine: SecStaticCode?, requirement: SecRequirement?
+        guard SecCodeCopySelf([], &me) == errSecSuccess, let me = me,
+              SecCodeCopyStaticCode(me, [], &mine) == errSecSuccess, let mine = mine,
+              SecCodeCheckValidity(me, [], nil) == errSecSuccess,
+              SecCodeCopyDesignatedRequirement(mine, [], &requirement) == errSecSuccess, let requirement = requirement,
+              SecStaticCodeCreateWithPath(Bundle.main.bundleURL as CFURL, [], &onDisk) == errSecSuccess, let onDisk = onDisk
+        else { return false }
+        let flags = SecCSFlags(rawValue: kSecCSStrictValidate | kSecCSCheckNestedCode | kSecCSCheckAllArchitectures)
+        return SecStaticCodeCheckValidity(onDisk, flags, requirement) == errSecSuccess
+    }
+
+    /// macOS shows its own password dialog; Notchy never sees the password. The script goes in as text and the
+    /// helper with its checksum, both read before the check, so changing the files later changes nothing.
     private func run(_ arguments: [String]) {
-        guard !isTest, !installing, let script = Bundle.main.path(forResource: "fan-helper", ofType: "sh") else { return }
+        guard !isTest, !installing, let path = Bundle.main.path(forResource: "fan-helper", ofType: "sh"),
+              let script = try? String(contentsOfFile: path, encoding: .utf8) else { return }
+        guard FanControl.bundleIntact() else {
+            log("[fans] the app's files differ from the running app, not asking for the password")
+            installError = L.t("Notchy was changed on disk: reinstall it", "Файлы Notchy изменены: переустановите")
+            return
+        }
         installing = true
-        problem = ""
+        installError = ""
         let prompt = arguments[0] == "install"
             ? L.t("Notchy installs a helper that sets fan speed.", "Notchy установит службу, которая меняет скорость вентиляторов.")
             : L.t("Notchy removes its fan helper.", "Notchy удалит свою службу вентиляторов.")
@@ -183,7 +221,7 @@ final class FanControl: ObservableObject {
         """
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        process.arguments = ["-e", source, prompt, script] + arguments
+        process.arguments = ["-e", source, prompt, "-c", script, "fan-helper.sh"] + arguments
         let errors = Pipe()
         process.standardError = errors
         process.standardOutput = FileHandle.nullDevice
@@ -193,8 +231,11 @@ final class FanControl: ObservableObject {
                 guard let self = self else { return }
                 self.installing = false
                 log("[fans] \(arguments[0]): \(p.terminationStatus) \(text.trimmingCharacters(in: .whitespacesAndNewlines))")
-                if p.terminationStatus != 0 && !text.contains("-128") {   // -128: the user pressed Cancel
-                    self.problem = L.t("Failed, see the log", "Ошибка, см. лог")
+                if p.terminationStatus != 0 {
+                    // -128: the user pressed Cancel. The old helper may still hold the fans: leave the connection.
+                    if !text.contains("-128") { self.installError = L.t("Failed, see the log", "Ошибка, см. лог") }
+                    self.connect()
+                    return
                 }
                 self.disconnect()
                 self.connect(retries: arguments[0] == "install" ? 10 : 0)
@@ -214,15 +255,16 @@ struct FanRow: View {
     let fans: [Fan]
 
     private var speeds: String { fans.map { String(Int($0.rpm.rounded())) }.joined(separator: " · ") }
+    private var problem: String { control.installError.isEmpty ? control.problem : control.installError }
     private var current: Int { fans.map(\.percent).reduce(0, +) / max(fans.count, 1) }
 
     var body: some View {
         HStack(spacing: 10) {
             Image(systemName: "fanblades").font(.system(size: 13, weight: .medium)).foregroundColor(.white.opacity(0.6))
             VStack(alignment: .leading, spacing: 1) {
-                Text(control.problem.isEmpty ? L.t("Fans, rpm", "Вентиляторы, об/мин") : control.problem)
+                Text(problem.isEmpty ? L.t("Fans, rpm", "Вентиляторы, об/мин") : problem)
                     .font(.system(size: 10.5))
-                    .foregroundColor(control.problem.isEmpty ? .white.opacity(0.45) : usageColor(70))
+                    .foregroundColor(problem.isEmpty ? .white.opacity(0.45) : usageColor(70))
                 Text(speeds).font(.system(size: 12, weight: .medium)).monospacedDigit().foregroundColor(.white)
             }
             .lineLimit(1)

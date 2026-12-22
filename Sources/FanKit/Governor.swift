@@ -13,9 +13,22 @@ public protocol FanHardware: AnyObject {
 /// The real thing. Mode key first, then the target (checked on an M1 Pro, macOS 26.7).
 public final class SMCFans: FanHardware {
     private let smc: SMC
-    private lazy var sensors = smc.keys().filter { $0.hasPrefix("Tp") || $0.hasPrefix("Te") || $0.hasPrefix("Tf") }
+    // Both are remembered only once the SMC has really answered: one failed read must not stick.
+    private var knownSensors: [String] = []
+    private var knownSuffix: String?
+
+    private var sensors: [String] {
+        if knownSensors.isEmpty {
+            knownSensors = smc.keys().filter { $0.hasPrefix("Tp") || $0.hasPrefix("Te") || $0.hasPrefix("Tf") }
+        }
+        return knownSensors
+    }
+
     /// "F0Md" on M1–M4, "F0md" on newer Macs.
-    private lazy var modeSuffix = smc.byte("F0Md") != nil ? "Md" : "md"
+    private var modeSuffix: String {
+        if knownSuffix == nil { knownSuffix = ["Md", "md"].first { smc.byte("F0\($0)") != nil } }
+        return knownSuffix ?? "Md"
+    }
 
     public init(_ smc: SMC) { self.smc = smc }
     public func fans() -> [Fan] { smc.fans() }
@@ -35,6 +48,7 @@ public final class FanGovernor {
     /// Under a heavy build macOS itself lets an M1 Pro core reach 102.
     public static let hot: Float = 105
     static let strikesAllowed = 3
+    static let sampleEvery: TimeInterval = 1.9
 
     private let hardware: FanHardware
     public private(set) var percent: Int?       // nil: macOS is in charge
@@ -42,6 +56,7 @@ public final class FanGovernor {
     public private(set) var owner: Int32?
     private var heardAt: TimeInterval = 0
     private var held = Set<Int>()   // fans we took, even if the SMC stops listing them
+    private var sampledAt = -TimeInterval.infinity
     private var hotStrikes = 0
     private var blindStrikes = 0
     /// A write that hands the fans back failed; tick() tries again.
@@ -77,6 +92,9 @@ public final class FanGovernor {
             return
         }
         if now - heardAt > FanGovernor.silence { return release(.timeout) }
+        // Commands wake the loop too; strikes count seconds, not wake-ups.
+        guard now - sampledAt >= FanGovernor.sampleEvery else { return }
+        sampledAt = now
         guard let t = hardware.hottest() else {
             blindStrikes += 1
             if blindStrikes >= FanGovernor.strikesAllowed { release(.sensors) }

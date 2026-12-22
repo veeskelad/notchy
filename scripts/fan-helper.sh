@@ -1,11 +1,11 @@
 #!/bin/sh
 # Installs or removes the root helper that sets fan speed. Run as root: by Notchy (which asks for the
 # administrator password), or by hand:
-#   sudo sh fan-helper.sh install <path to NotchyFanHelper> <uid allowed to use it>
+#   sudo sh fan-helper.sh install <path to NotchyFanHelper> <uid allowed to use it> [sha256 of the helper]
 #   sudo sh fan-helper.sh uninstall
 #
 # The helper is copied out of the app, owned by root: the one in /Applications can be changed by any
-# program of the user, and launchd must not run that as root.
+# program of the user, and launchd must not run that as root. The checksum is taken from the root-owned copy.
 
 set -eu
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
@@ -29,9 +29,16 @@ install)
     ALLOWED="${3:?uid}"
     case "$ALLOWED" in ''|*[!0-9]*) echo "bad uid" >&2; exit 1 ;; esac
     [ -f "$SRC" ] || { echo "no helper at $SRC" >&2; exit 1; }
-    stop_helper
     [ -d /Library/PrivilegedHelperTools ] || install -d -o root -g wheel -m 1755 /Library/PrivilegedHelperTools
-    install -o root -g wheel -m 755 "$SRC" "$TOOL"
+    install -o root -g wheel -m 700 "$SRC" "$TOOL.new"
+    if [ -n "${4:-}" ] && [ "$(shasum -a 256 < "$TOOL.new" | cut -d' ' -f1)" != "$4" ]; then
+        rm -f "$TOOL.new"
+        echo "the helper changed since it was checked" >&2
+        exit 1
+    fi
+    stop_helper
+    chmod 755 "$TOOL.new"
+    mv -f "$TOOL.new" "$TOOL"
     umask 022
     cat > "$PLIST" <<PLISTEOF
 <?xml version="1.0" encoding="UTF-8"?>
